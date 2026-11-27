@@ -99,8 +99,7 @@ VALUES (%s, NOW(), INET_ATON(%s), %s, %s, %s)
 
 SQL_INSERT_CREDIT_DATE_ACTION = """
 INSERT INTO admin_actions (actions, datetime, ip, uid, aid, action_type)
-VALUES (CONCAT('CREDIT_DATE: ', %s,'->', %s),
-        NOW(), INET_ATON(%s), %s, %s, %s)
+VALUES (%s, NOW(), INET_ATON(%s), %s, %s, %s)
 """
 
 
@@ -262,7 +261,9 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
             deposit = row["deposit"]
             credit_val = row["credit_val"]
             old_credit = to_decimal(row["credit"])
-            old_credit_date = row["credit_date"]
+            old_credit_date = (
+                row["credit_date"] if row["credit_date"] is not None else "0000-00-00"
+            )
             if deposit >= credit_val:
                 skip += 1
                 logger.info(
@@ -294,8 +295,7 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
             cursor.execute(
                 SQL_INSERT_CREDIT_DATE_ACTION,
                 (
-                    old_credit_date,
-                    credit_date,
+                    f"CREDIT_DATE: {old_credit_date}->{credit_date}",
                     config.ADMIN_ACTION_IP,
                     uid,
                     config.ADMIN_ACTION_AID,
