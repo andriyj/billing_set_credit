@@ -14,6 +14,7 @@
     uv run credit.py [ДНІВ]
 
 Усі налаштування — у config.py.
+sed -i 's/[[:blank:]]*$//' credit.py
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from time import perf_counter
 import click
 import mysql.connector
 from loguru import logger
+from tqdm import tqdm
 
 import config
 
@@ -66,7 +68,7 @@ INNER JOIN bills AS b ON b.uid = u.uid
 WHERE
     im.tp_id NOT IN ({excluded_tp_ids}) AND
     u.credit < %s AND
-    u.credit_date  %s 
+    u.credit_date < %s AND
     u.disable = 0 AND
     b.deposit >= %s
 """
@@ -86,21 +88,19 @@ GROUP BY iptv_uid
 """
 
 SQL_UPDATE_USER = """
-UPDATE users
-   SET credit = %s,
-       credit_date = DATE(NOW()) + INTERVAL %s DAY
- WHERE uid = %s
+UPDATE users SET credit = %s,
+credit_date = %s WHERE uid = %s
 """
 
 SQL_INSERT_CREDIT_ACTION = """
 INSERT INTO admin_actions (actions, datetime, ip, uid, aid, action_type)
-VALUES (%s, NOW(), %s, %s, %s, %s)
+VALUES (%s, NOW(), INET_ATON(%s), %s, %s, %s)
 """
 
 SQL_INSERT_CREDIT_DATE_ACTION = """
 INSERT INTO admin_actions (actions, datetime, ip, uid, aid, action_type)
 VALUES (CONCAT('CREDIT_DATE: ', %s,'->', %s),
-        NOW(), %s, %s, %s, %s)
+        NOW(), INET_ATON(%s), %s, %s, %s)
 """
 
 
@@ -108,8 +108,19 @@ def configure_logging() -> None:
     """Налаштовує loguru відповідно до config.LOG_LEVEL."""
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     logger.remove()
-    logger.add(sys.stderr, level=config.LOG_LEVEL)
-    logger.add(LOG_DIR / "credit.log", level=config.LOG_LEVEL)
+    logger.add(
+        sys.stderr,
+        level=config.LOG_LEVEL,
+        format="{time:YYYY-MM-DD HH:mm:ss} - {level} - {message}",
+    )
+    logger.add(
+        LOG_DIR / "credit.log",
+        rotation="10 MB",  # Rotate log after it reaches 10 MB
+        retention=10,  # Keep a maximum N backup logs
+        format="{time:YYYY-MM-DD HH:mm:ss} - {level} - {message}",
+        level=config.LOG_LEVEL,
+        compression="gz",
+    )
 
 
 def to_decimal(value) -> Decimal:
@@ -165,20 +176,20 @@ def connect() -> mysql.connector.MySQLConnection:
     )
 
 
-def fetch_users(cursor, days: int) -> dict[int, dict]:
+def fetch_users(cursor, credit_date) -> dict[int, dict]:
     """Повертає початкові дані по користувачах, згруповані за uid."""
     excluded_tp_ids = ", ".join(["%s"] * len(config.EXCLUDED_TP_IDS)) or "NULL"
     query = SQL_SELECT_USERS.format(excluded_tp_ids=excluded_tp_ids)
     params = (
         *config.EXCLUDED_TP_IDS,
         config.CREDIT_LIMIT,
-        days,
+        credit_date,
         config.DEPOSIT_MIN,
     )
     cursor.execute(query, params)
 
     result: dict[int, dict] = {}
-    for row in cursor.fetchall():
+    for row in tqdm(cursor.fetchall(), "Get users"):
         internet_fee = to_decimal(row["internet_fee"])
         regular_fee = to_decimal(row["regular_fee"])
 
@@ -196,11 +207,10 @@ def fetch_users(cursor, days: int) -> dict[int, dict]:
         }
 
     logger.debug(
-        "Вибірка: credit < {}, deposit >= {}, credit_date < NOW() + {} днів, "
-        "виключені tp_id: {}",
+        "Вибірка: credit < {}, deposit >= {}, credit_date < {}, excluded tp_id: {}",
         config.CREDIT_LIMIT,
         config.DEPOSIT_MIN,
-        days,
+        credit_date,
         config.EXCLUDED_TP_IDS,
     )
     return result
@@ -217,7 +227,7 @@ def apply_iptv_fees(cursor, result: dict[int, dict]) -> None:
     cursor.execute(query, uids)
 
     iptv_count = 0
-    for row in cursor.fetchall():
+    for row in tqdm(cursor.fetchall(), "Get iptv"):
         uid = row["iptv_uid"]
         if uid not in result:
             continue
@@ -229,75 +239,89 @@ def apply_iptv_fees(cursor, result: dict[int, dict]) -> None:
     logger.info("IPTV нараховано для {} користувачів", iptv_count)
 
 
-def save_results(cursor, result: dict[int, dict], days: int) -> None:
+def save_results(cursor, result: dict[int, dict], credit_date) -> None:
     """Оновлює users, пише admin_actions і дописує рядки в журнал."""
     if not result:
-        logger.info("Немає користувачів для оновлення")
+        logger.info("No users to update")
         return
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     csv_path = LOG_DIR / (
-        config.LOG_FILE_PREFIX
-        + date.today().strftime(config.LOG_FILE_DATE_FORMAT)
-        + ".csv"
+        config.LOG_FILE_PREFIX + date.today().strftime("%Y-%m-%d_%H-%M") + ".csv"
     )
 
     with csv_path.open("a", encoding="utf-8", newline="") as csv_file:
         writer = csv.writer(csv_file)
         if csv_file.tell() == 0:
             writer.writerow(("uid", "bid", "deposit", "credit_val"))
-
-        for row in result.values():
+        i = 0
+        skip = 0
+        for row in tqdm(result.values(), "Update users"):
+            i += 1
             uid = row["uid"]
+            deposit = row["deposit"]
             credit_val = row["credit_val"]
             old_credit = to_decimal(row["credit"])
-            old_credit_date = str(row["credit_date"])
-
-            cursor.execute(
-                SQL_UPDATE_USER,
-                (str(credit_val), days, uid),
-            )
-
-            cursor.execute(
-                SQL_INSERT_CREDIT_ACTION,
-                (
-                    f"{old_credit}->{credit_val}",
-                    config.ADMIN_ACTION_IP,
+            old_credit_date = row["credit_date"]
+            if deposit >= credit_val:
+                skip += 1
+                logger.info(
+                    "Skipping: {}/{}, uid={}, deposit={} > credit={}",
+                    skip,
+                    len(result),
                     uid,
-                    config.ADMIN_ACTION_AID,
-                    config.ADMIN_ACTION_TYPE,
-                ),
-            )
+                    deposit,
+                    credit_val,
+                )
+                continue
 
-            cursor.execute(
-                SQL_INSERT_CREDIT_DATE_ACTION,
-                (
-                    old_credit_date,
-                    days,
-                    config.ADMIN_ACTION_IP,
-                    uid,
-                    config.ADMIN_ACTION_AID,
-                    config.ADMIN_ACTION_TYPE,
-                ),
-            )
+            # cursor.execute(
+            #     SQL_UPDATE_USER,
+            #     (str(credit_val), credit_date, uid),
+            # )
+
+            # cursor.execute(
+            #     SQL_INSERT_CREDIT_ACTION,
+            #     (
+            #         f"{old_credit}->{credit_val}",
+            #         config.ADMIN_ACTION_IP,
+            #         uid,
+            #         config.ADMIN_ACTION_AID,
+            #         config.ADMIN_ACTION_TYPE,
+            #     ),
+            # )
+
+            # cursor.execute(
+            #     SQL_INSERT_CREDIT_DATE_ACTION,
+            #     (
+            #         old_credit_date,
+            #         credit_date,
+            #         config.ADMIN_ACTION_IP,
+            #         uid,
+            #         config.ADMIN_ACTION_AID,
+            #         config.ADMIN_ACTION_TYPE,
+            #     ),
+            # )
 
             writer.writerow((uid, row["bid"], row["deposit"], credit_val))
 
             logger.debug(
-                "uid={}: credit {} -> {}, credit_date {} -> +{} днів",
+                "Processed: {}/{}, uid={}: credit: {} -> {}, credit_date: {} -> {}",
+                i,
+                len(result),
                 uid,
                 old_credit,
                 credit_val,
-                old_credit_date,
-                days,
+                old_credit_date if old_credit_date is not None else "",
+                credit_date,
             )
 
-    logger.info("Оновлено {} користувачів, журнал: {}", len(result), csv_path.name)
+    logger.info("{} users updated, log: {}", len(result), csv_path.name)
 
 
 def run(credit_date: int) -> None:
     """Виконує повний цикл нарахування кредиту."""
-    logger.info("Старт нарахування кредиту: credit_date + {} днів", dacredit_dateys)
+    logger.info("Start of credit accrual: credit_date={} DB={}", credit_date, config.DB)
 
     result: dict[int, dict] = {}
     connection = connect()
@@ -324,6 +348,7 @@ def main(days: int | None) -> None:
 
     ДНІВ — на скільки днів уперед продовжити credit_date
     (за замовчуванням DEFAULT_CREDIT_DAYS з config.py).
+    Якщо день падає на вихідний, береться наступна дата.
     """
     start_time = perf_counter()
     configure_logging()
