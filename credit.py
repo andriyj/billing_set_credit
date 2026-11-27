@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import csv
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import perf_counter
@@ -247,13 +247,13 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     csv_path = LOG_DIR / (
-        config.LOG_FILE_PREFIX + date.today().strftime("%Y-%m-%d_%H-%M") + ".csv"
+        config.LOG_FILE_PREFIX + datetime.now().strftime("%Y-%m-%d_%H-%M") + ".csv"
     )
 
     with csv_path.open("a", encoding="utf-8", newline="") as csv_file:
         writer = csv.writer(csv_file)
         if csv_file.tell() == 0:
-            writer.writerow(("uid", "bid", "deposit", "credit_val"))
+            writer.writerow(("uid", "bid", "deposit", "credit_val", "credit_date"))
         i = 0
         skip = 0
         for row in tqdm(result.values(), "Update users"):
@@ -303,7 +303,9 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
             #     ),
             # )
 
-            writer.writerow((uid, row["bid"], row["deposit"], credit_val))
+            writer.writerow(
+                (uid, row["bid"], f"{row['deposit']:.2f}", credit_val, credit_date)
+            )
 
             logger.debug(
                 "Processed: {}/{}, uid={}: credit: {} -> {}, credit_date: {} -> {}",
@@ -338,7 +340,7 @@ def run(credit_date: int) -> None:
     finally:
         connection.close()
 
-    logger.success("End: {} users processed", len(result))
+    logger.info("End: {} users processed", len(result))
 
 
 @click.command(context_settings={"help_option_names": ["-h", "--help"]})
