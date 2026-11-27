@@ -66,7 +66,7 @@ INNER JOIN bills AS b ON b.uid = u.uid
 WHERE
     im.tp_id NOT IN ({excluded_tp_ids}) AND
     u.credit < %s AND
-    u.credit_date < DATE(NOW() + INTERVAL %s DAY) AND
+    u.credit_date  %s 
     u.disable = 0 AND
     b.deposit >= %s
 """
@@ -99,7 +99,7 @@ VALUES (%s, NOW(), %s, %s, %s, %s)
 
 SQL_INSERT_CREDIT_DATE_ACTION = """
 INSERT INTO admin_actions (actions, datetime, ip, uid, aid, action_type)
-VALUES (CONCAT('CREDIT_DATE: ', %s, '->', DATE(NOW()) + INTERVAL %s DAY),
+VALUES (CONCAT('CREDIT_DATE: ', %s,'->', %s),
         NOW(), %s, %s, %s, %s)
 """
 
@@ -295,26 +295,26 @@ def save_results(cursor, result: dict[int, dict], days: int) -> None:
     logger.info("Оновлено {} користувачів, журнал: {}", len(result), csv_path.name)
 
 
-def run(days: int) -> None:
+def run(credit_date: int) -> None:
     """Виконує повний цикл нарахування кредиту."""
-    logger.info("Старт нарахування кредиту: credit_date + {} днів", days)
+    logger.info("Старт нарахування кредиту: credit_date + {} днів", dacredit_dateys)
 
     result: dict[int, dict] = {}
     connection = connect()
     try:
         cursor = connection.cursor(dictionary=True)
         try:
-            result = fetch_users(cursor, days)
-            logger.info("Відібрано {} користувачів", len(result))
+            result = fetch_users(cursor, credit_date)
+            logger.info("Select {} users", len(result))
 
             apply_iptv_fees(cursor, result)
-            save_results(cursor, result, days)
+            save_results(cursor, result, credit_date)
         finally:
             cursor.close()
     finally:
         connection.close()
 
-    logger.success("Готово: оброблено {} користувачів", len(result))
+    logger.success("End: {} users processed", len(result))
 
 
 @click.command(context_settings={"help_option_names": ["-h", "--help"]})
@@ -329,15 +329,18 @@ def main(days: int | None) -> None:
     configure_logging()
 
     if days is None:
-        days = config.DEFAULT_CREDIT_DAYS
+        credit_date = next_month_date(config.DEFAULT_CREDIT_DAYS)
+    else:
+        credit_date = next_month_date(days)
 
     try:
-        run(days)
+        run(credit_date)
     except Exception:
         logger.exception("Помилка під час нарахування кредиту")
         sys.exit(1)
     finally:
-        logger.info("Час виконання скрипта: {:.2f} с.", perf_counter() - start_time)
+        logger.info("Script execution time {:.2f} с.", perf_counter() - start_time)
+        logger.info("-" * 80)
 
 
 if __name__ == "__main__":
