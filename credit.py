@@ -110,7 +110,7 @@ def configure_logging() -> None:
     logger.remove()
     logger.add(
         sys.stderr,
-        level=config.LOG_LEVEL,
+        level="ERROR",
         format="{time:YYYY-MM-DD HH:mm:ss} - {level} - {message}",
     )
     logger.add(
@@ -275,33 +275,33 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
                 )
                 continue
 
-            # cursor.execute(
-            #     SQL_UPDATE_USER,
-            #     (str(credit_val), credit_date, uid),
-            # )
+            cursor.execute(
+                SQL_UPDATE_USER,
+                (str(credit_val), credit_date, uid),
+            )
 
-            # cursor.execute(
-            #     SQL_INSERT_CREDIT_ACTION,
-            #     (
-            #         f"{old_credit}->{credit_val}",
-            #         config.ADMIN_ACTION_IP,
-            #         uid,
-            #         config.ADMIN_ACTION_AID,
-            #         config.ADMIN_ACTION_TYPE,
-            #     ),
-            # )
+            cursor.execute(
+                SQL_INSERT_CREDIT_ACTION,
+                (
+                    f"{old_credit}->{credit_val}",
+                    config.ADMIN_ACTION_IP,
+                    uid,
+                    config.ADMIN_ACTION_AID,
+                    config.ADMIN_ACTION_TYPE,
+                ),
+            )
 
-            # cursor.execute(
-            #     SQL_INSERT_CREDIT_DATE_ACTION,
-            #     (
-            #         old_credit_date,
-            #         credit_date,
-            #         config.ADMIN_ACTION_IP,
-            #         uid,
-            #         config.ADMIN_ACTION_AID,
-            #         config.ADMIN_ACTION_TYPE,
-            #     ),
-            # )
+            cursor.execute(
+                SQL_INSERT_CREDIT_DATE_ACTION,
+                (
+                    old_credit_date,
+                    credit_date,
+                    config.ADMIN_ACTION_IP,
+                    uid,
+                    config.ADMIN_ACTION_AID,
+                    config.ADMIN_ACTION_TYPE,
+                ),
+            )
 
             writer.writerow(
                 (uid, row["bid"], f"{row['deposit']:.2f}", credit_val, credit_date)
@@ -318,6 +318,7 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
                 credit_date,
             )
 
+            # return
     logger.info("{} users updated, log: {}", len(result), csv_path.name)
 
 
