@@ -9,4 +9,5 @@ dependencies = [
     "dotenv>=0.9.9",
     "loguru>=0.7.3",
     "mysql-connector-python>=26.10.0",
+    "tqdm>=4.70.1",
 ]

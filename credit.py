@@ -5,7 +5,7 @@
    credit_date раніше за (сьогодні + N днів) і deposit >= мінімуму.
 2. Для них рахується credit_val = internet_fee + regular_fee + 40 (+ iptv_fee).
 3. У users оновлюються credit та credit_date, в admin_actions пишуться
-   два записи (зміна credit і зміна credit_date), у текстовий журнал
+   два записи (зміна credit і зміна credit_date), у CSV-журнал
    дописується рядок по кожному користувачу.
 
 Використання:
@@ -18,15 +18,20 @@
 
 from __future__ import annotations
 
+import csv
 import sys
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
+from time import perf_counter
 
 import click
 import mysql.connector
 from loguru import logger
 
 import config
+
+LOG_DIR = Path(__file__).resolve().parent / "logs"
 
 # --- SQL-запити -------------------------------------------------------------
 
@@ -101,8 +106,10 @@ VALUES (CONCAT('CREDIT_DATE: ', %s, '->', DATE(NOW()) + INTERVAL %s DAY),
 
 def configure_logging() -> None:
     """Налаштовує loguru відповідно до config.LOG_LEVEL."""
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     logger.remove()
     logger.add(sys.stderr, level=config.LOG_LEVEL)
+    logger.add(LOG_DIR / "credit.log", level=config.LOG_LEVEL)
 
 
 def to_decimal(value) -> Decimal:
@@ -112,6 +119,31 @@ def to_decimal(value) -> Decimal:
     if isinstance(value, Decimal):
         return value
     return Decimal(str(value))
+
+
+def next_month_date(day: int):
+    """Повертає дату та номер дня наступного місяця.
+
+    Якщо заданий день припадає на суботу чи неділю, дата переноситься на
+    наступний понеділок.
+    """
+    if not 1 <= day <= 31:
+        raise ValueError("День місяця має бути числом від 1 до 31")
+
+    today = date.today()
+    year = today.year + int(today.month == 12)
+    month = today.month % 12 + 1
+    try:
+        target = date(year, month, day)
+    except ValueError as error:
+        raise ValueError(f"У наступному місяці немає дня {day}") from error
+
+    if target.weekday() == 5:
+        target += timedelta(days=2)
+    elif target.weekday() == 6:
+        target += timedelta(days=1)
+
+    return target  # .strftime("%Y-%m-%d"), target.day
 
 
 def connect() -> mysql.connector.MySQLConnection:
@@ -203,13 +235,18 @@ def save_results(cursor, result: dict[int, dict], days: int) -> None:
         logger.info("Немає користувачів для оновлення")
         return
 
-    log_path = (
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    csv_path = LOG_DIR / (
         config.LOG_FILE_PREFIX
         + date.today().strftime(config.LOG_FILE_DATE_FORMAT)
-        + ".txt"
+        + ".csv"
     )
 
-    with open(log_path, "a", encoding="utf-8") as log_file:
+    with csv_path.open("a", encoding="utf-8", newline="") as csv_file:
+        writer = csv.writer(csv_file)
+        if csv_file.tell() == 0:
+            writer.writerow(("uid", "bid", "deposit", "credit_val"))
+
         for row in result.values():
             uid = row["uid"]
             credit_val = row["credit_val"]
@@ -244,7 +281,7 @@ def save_results(cursor, result: dict[int, dict], days: int) -> None:
                 ),
             )
 
-            log_file.write(f"{uid},{row['bid']},{row['deposit']},{credit_val}\n")
+            writer.writerow((uid, row["bid"], row["deposit"], credit_val))
 
             logger.debug(
                 "uid={}: credit {} -> {}, credit_date {} -> +{} днів",
@@ -255,7 +292,7 @@ def save_results(cursor, result: dict[int, dict], days: int) -> None:
                 days,
             )
 
-    logger.info("Оновлено {} користувачів, журнал: {}", len(result), log_path)
+    logger.info("Оновлено {} користувачів, журнал: {}", len(result), csv_path.name)
 
 
 def run(days: int) -> None:
@@ -288,6 +325,7 @@ def main(days: int | None) -> None:
     ДНІВ — на скільки днів уперед продовжити credit_date
     (за замовчуванням DEFAULT_CREDIT_DAYS з config.py).
     """
+    start_time = perf_counter()
     configure_logging()
 
     if days is None:
@@ -298,6 +336,8 @@ def main(days: int | None) -> None:
     except Exception:
         logger.exception("Помилка під час нарахування кредиту")
         sys.exit(1)
+    finally:
+        logger.info("Час виконання скрипта: {:.2f} с.", perf_counter() - start_time)
 
 
 if __name__ == "__main__":
