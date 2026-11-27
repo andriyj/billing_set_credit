@@ -250,7 +250,7 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
     )
 
     with csv_path.open("a", encoding="utf-8", newline="") as csv_file:
-        writer = csv.writer(csv_file)
+        writer = csv.writer(csv_file, lineterminator="\n")
         if csv_file.tell() == 0:
             writer.writerow(("uid", "bid", "deposit", "credit_val", "credit_date"))
         i = 0
@@ -271,7 +271,7 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
                     skip,
                     len(result),
                     uid,
-                    deposit,
+                    round(deposit, 2),
                     credit_val,
                 )
                 continue
