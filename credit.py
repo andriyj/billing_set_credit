@@ -141,6 +141,7 @@ def next_month_date(day: int):
         raise ValueError("День місяця має бути числом від 1 до 31")
 
     today = date.today()
+    # today = datetime(2026, 12, 31)
     year = today.year + int(today.month == 12)
     month = today.month % 12 + 1
     try:
@@ -255,6 +256,7 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
             writer.writerow(("uid", "bid", "deposit", "credit_val", "credit_date"))
         i = 0
         skip = 0
+        set_credit = 0
         for row in tqdm(result.values(), "Update users"):
             i += 1
             uid = row["uid"]
@@ -275,7 +277,7 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
                     credit_val,
                 )
                 continue
-
+            set_credit += 1
             cursor.execute(
                 SQL_UPDATE_USER,
                 (str(credit_val), credit_date, uid),
@@ -319,7 +321,13 @@ def save_results(cursor, result: dict[int, dict], credit_date) -> None:
             )
 
             # return
-    logger.info("{} users updated, log: {}", len(result), csv_path.name)
+    logger.info(
+        "Verified by {} users, {} updated, {} skiped, log: {}",
+        len(result),
+        set_credit,
+        skip,
+        csv_path.name,
+    )
 
 
 def run(credit_date: int) -> None:
@@ -363,6 +371,7 @@ def main(days: int | None) -> None:
 
     try:
         run(credit_date)
+
     except Exception:
         logger.exception("Помилка під час нарахування кредиту")
         sys.exit(1)
